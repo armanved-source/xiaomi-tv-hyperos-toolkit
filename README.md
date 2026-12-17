@@ -17,7 +17,7 @@ Built and field-tested on real 2025–2026 Chinese-market Xiaomi Mini LED TVs:
 ## Why This Exists
 
 Chinese-market Xiaomi TVs ship with great hardware, but out of the box (and after HyperOS OTA updates) they suffer from the same recurring annoyances:
-1. Stock Chinese launcher (`com.mitv.tvhome`) and OTA updates (`com.xiaomi.mitv.upgrade`) keep overriding custom launchers.
+1. Stock Chinese launcher (`com.mitv.tvhome`) and OTA updates (`com.xiaomi.mitv.upgrade`) keep overriding custom launchers — and on newer HyperOS 3 builds (`OS3.0.101.0+`), `MitvPowerManagerService.gotoSleepStayAliveProcess` forces `com.mitv.tvhome` back and kills third-party launchers/services every time you press Power to sleep.
 2. Background telemetry, push, and ad packages (`tvpush`, `misightservice`, `webcontent`, etc.) eat hundreds of MB of RAM on 4 GB models.
 3. Hardcoded Chinese fallback DNS (`180.76.76.76`) slows down DNS resolution outside China.
 4. Voice search inside apps fails silently because `RECORD_AUDIO` is denied for the recognition service (`com.google.android.katniss`).
@@ -38,6 +38,11 @@ This toolkit automates all of the above cleanly over LAN — with **safety guard
   - **Safety guard**: refuses to disable `com.mitv.tvhome` (when `--disable-stock-launcher` is explicitly passed) or stock IME unless a replacement launcher/keyboard is already installed.
   - **Protected list**: never touches voice remote (`com.xiaomi.voicecontrol`), AirPlay/DLNA (`mi_connect_service`, `smartshare`), or system settings.
   - Saves a JSON state snapshot before making changes.
+- **HyperOS 3 Standby Fix (`standby-fix`)** — stops HyperOS 3 (`OS3.0.101.0+`) from resetting Projectivy back to the Chinese launcher and killing background apps on normal short-press sleep, without root or disabling `com.mitv.tvhome`:
+  - Sets Xiaomi's built-in `settings put global disable_back_home_whitelist disable` (disables `gotoSleepStayAliveProcess` -> `gotoHomeLauncher` / `killAllThirdApp`).
+  - Sets `settings put system mitv.short.power.action 0` (`SHORT_POWER_ACTION_SCREEN_OFF`) so short-press Power uses instant screen-off sleep instead of deep STR shutdown (`1`/`2`).
+  - Whitelists installed open-source launcher/server apps (`Projectivy`, `TorrServe`) in Doze (`deviceidle`) and `appops` (`RUN_IN_BACKGROUND`, `RUN_ANY_IN_BACKGROUND`, plus `SYSTEM_ALERT_WINDOW` for Projectivy).
+  - *Note*: Full long-press **Power Off** / wall-unplug still triggers Xiaomi's deep STR (`killAllThirdAppForStr`) and resets ADB on HyperOS 3; use normal short-press sleep for daily power on/off.
 - **ABI-Aware Official App Installer (`install`)** — fetches latest official open-source APKs directly from upstream GitHub Releases (`Projectivy Launcher`, `SmartTube`, `Lampa`, `TorrServe`, `LeanKey Keyboard`), automatically matching `arm64-v8a` vs `armeabi-v7a` and verifying ZIP/`AndroidManifest.xml` integrity.
 - **Validated Private DNS (`setup`)** — configures DNS-over-TLS (`yandex`, `adguard`, `google`, `cloudflare`, or custom hostname) and **auto-reverts** if Android fails to validate it.
 - **Voice Search Microphone Fix (`voice`)** — configures `voice_recognition_service` and grants `RECORD_AUDIO` to the recognition engine and TV apps.
@@ -98,6 +103,9 @@ xiaomi-tv-toolkit install 192.168.0.5 smarttube lampa torrserve
 # Disable telemetry only (keep stock launcher)
 xiaomi-tv-toolkit debloat 192.168.0.5 --telemetry-only
 
+# Fix HyperOS 3 sleep reset (keeps custom launcher & background apps alive on short-press power)
+xiaomi-tv-toolkit standby-fix 192.168.0.19
+
 # Fix microphone permissions for voice search inside apps
 xiaomi-tv-toolkit voice 192.168.0.5
 
@@ -116,7 +124,7 @@ xiaomi-tv-toolkit restore 192.168.0.19 --from-backup ~/.xiaomi-tv-toolkit/backup
 ## Development & Tests
 
 ```bash
-python -m unittest discover -s tests -v
+PYTHONPATH=src python -m unittest discover -s tests -v
 ```
 
 ---

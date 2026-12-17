@@ -17,7 +17,7 @@
 ## Зачем нужен этот инструмент
 
 Китайские Xiaomi TV отлично показывают, но «из коробки» (и после прилёта обновлений HyperOS) у всех одни и те же проблемы:
-1. Китайский рабочий стол (`com.mitv.tvhome`) и автообновления (`com.xiaomi.mitv.upgrade`) возвращают заводское китайское меню вместо привычного лаунчера.
+1. Китайский рабочий стол (`com.mitv.tvhome`) и автообновления (`com.xiaomi.mitv.upgrade`) возвращают заводское китайское меню — а на свежих сборках HyperOS 3 (`OS3.0.101.0+`) служба `MitvPowerManagerService.gotoSleepStayAliveProcess` при каждом выключении с пульта принудительно возвращает китайский лаунчер и прибивает сторонние фоновые программы.
 2. Фоновые пуши, телеметрия и реклама (`tvpush`, `misightservice`, `webcontent` и др.) съедают сотни мегабайт оперативной памяти на 4 ГБ моделях.
 3. Зашитый китайский DNS (`180.76.76.76`) замедляет открытие сервисов.
 4. Голосовой поиск внутри приложений (SmartTube, Rutube, Lampa) молчит, потому что голосовому модулю не выдано разрешение `RECORD_AUDIO`.
@@ -36,6 +36,11 @@
   - **Защита от удаления без замены**: не отключит `com.mitv.tvhome` (даже с явным `--disable-stock-launcher`) и клавиатуру, пока на ТВ не установлен альтернативный лаунчер/клавиатура.
   - **Защищённые службы**: никогда не трогает голосовой пульт (`com.xiaomi.voicecontrol`), AirPlay/DLNA (`mi_connect_service`, `smartshare`) и настройки.
   - Делает JSON-бэкап состояния перед изменениями и откатывает всё одной командой `restore`.
+- **Фикс сна HyperOS 3 (`standby-fix`)** — убирает сброс стороннего лаунчера и выгрузку фоновых сервисов при обычном коротком выключении с пульта без рута и без отключения `com.mitv.tvhome`:
+  - Включает встроенный системный рубильник `settings put global disable_back_home_whitelist disable` (отключает принудительный `gotoHomeLauncher` + `killAllThirdApp` в `gotoSleepStayAliveProcess`).
+  - Переводит короткое нажатие кнопки питания в штатный режим выключения экрана `settings put system mitv.short.power.action 0` (`SCREEN_OFF` вместо глубокого STR/выключения `1`/`2`).
+  - Добавляет установленные open-source приложения (`Projectivy`, `TorrServe`) в исключения Doze (`deviceidle`) и фоновой работы (`appops`: `RUN_IN_BACKGROUND`, `RUN_ANY_IN_BACKGROUND`, а для Projectivy — также `SYSTEM_ALERT_WINDOW`).
+  - *Важно*: долгое нажатие **«Выключение / Power Off»** или выдёргивание из розетки на HyperOS 3 всё равно запускает глубокий `killAllThirdAppForStr` и сбрасывает ADB — для ежедневного использования выключайте ТВ обычным коротким нажатием кнопки питания.
 - **Установка официальных open-source приложений (`install`)** — качает свежие APK напрямую с официальных GitHub Releases (`Projectivy Launcher`, `SmartTube`, `Lampa`, `TorrServe`, `LeanKey Keyboard`), сам выбирает `arm64-v8a` или `armeabi-v7a` и проверяет целостность файла.
 - **Быстрый Private DNS с автооткатом** — настраивает DoT (`yandex`, `adguard`, `google`, `cloudflare` или свой сервер) и автоматически откатывается, если ТВ не смог его свалидировать.
 - **Починка микрофона для голосового поиска (`voice`)** — выдаёт `RECORD_AUDIO` голосовому модулю и ТВ-приложениям.
@@ -85,6 +90,9 @@ xiaomi-tv-toolkit setup 192.168.0.19 --tz Europe/Moscow --dns yandex
 # Обновить только выбранные open-source приложения с GitHub
 xiaomi-tv-toolkit install 192.168.0.5 smarttube lampa torrserve
 
+# Зафиксировать лаунчер и фоновые сервисы при выключении с пульта на HyperOS 3
+xiaomi-tv-toolkit standby-fix 192.168.0.19
+
 # Починить доступ к микрофону для голосового поиска
 xiaomi-tv-toolkit voice 192.168.0.5
 
@@ -103,7 +111,7 @@ xiaomi-tv-toolkit restore 192.168.0.19 --from-backup ~/.xiaomi-tv-toolkit/backup
 ## Проверка и тесты
 
 ```bash
-python -m unittest discover -s tests -v
+PYTHONPATH=src python -m unittest discover -s tests -v
 ```
 
 Репозиторий **не содержит чужих APK и закрытых прошивок**. Лицензия: [MIT](LICENSE).

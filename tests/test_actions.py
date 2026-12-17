@@ -12,14 +12,16 @@ from unittest.mock import patch
 from xiaomi_tv_toolkit.actions import (
     configure_private_dns,
     debloat_device,
+    fix_hyperos_standby,
     fix_voice_search,
     optimize_system,
     pin_projectivy_home,
     restore_device,
+    save_backup,
     validate_hostname,
     validate_timezone,
 )
-from xiaomi_tv_toolkit.adb import ADBError, _safe_extract_zip
+from xiaomi_tv_toolkit.adb import ADBError, DeviceInfo, _safe_extract_zip
 from xiaomi_tv_toolkit.cli import main as cli_main
 from xiaomi_tv_toolkit.profiles import (
     KATNISS_PACKAGE,
@@ -38,6 +40,9 @@ class FakeADB:
         accessibility: str = "com.xiaomi.voicecontrol/com.xiaomi.voicecontrol.VoiceAccessibilityService",
         dns_dumpsys: str = "PrivateDnsServerName: common.dot.dns.yandex.net ValidatedPrivateDnsAddresses: [77.88.8.1]",
         fail_packages: set[str] | None = None,
+        fail_substrings: set[str] | None = None,
+        back_home_whitelist: str = "null",
+        short_power_action: str = "2",
     ) -> None:
         self.target = "192.168.0.19:5555"
         self.dry_run = dry_run
@@ -46,7 +51,29 @@ class FakeADB:
         self._accessibility = accessibility
         self._dns_dumpsys = dns_dumpsys
         self._fail_packages = set(fail_packages or set())
+        self._fail_substrings = set(fail_substrings or set())
+        self._back_home_whitelist = back_home_whitelist
+        self._short_power_action = short_power_action
         self.mutated_commands: list[str] = []
+
+    def get_device_info(self) -> DeviceInfo:
+        return DeviceInfo(
+            target=self.target,
+            model="MiTV-MFTR0",
+            device="freeguy",
+            android_version="14",
+            build_id="OS3.0.101.0.UFTMATV",
+            cpu_abi="armeabi-v7a",
+            timezone="Europe/Moscow",
+            locale="ru",
+            home_activity="com.mitv.tvhome/.MainActivityUserMode",
+            private_dns_mode="opportunistic",
+            private_dns_specifier="null",
+            anim_scales=("1.0", "1.0", "1.0"),
+            ram_total_mb=3769,
+            ram_used_mb=2000,
+            swap_used_mb=0,
+        )
 
     def list_packages(self, flag: str = "") -> set[str]:
         if flag == "-e":
@@ -60,6 +87,8 @@ class FakeADB:
             if self.dry_run:
                 return 0, f"[dry-run] {command}", ""
             self.mutated_commands.append(command)
+            if any(sub in command for sub in self._fail_substrings):
+                return 1, "", "SecurityException: denied"
             if command.startswith("pm disable-user --user 0 "):
                 pkg = command.split()[-1].strip("'\"")
                 if pkg in self._fail_packages:
@@ -80,6 +109,10 @@ class FakeADB:
 
         if command == "settings get secure enabled_accessibility_services":
             return 0, self._accessibility, ""
+        if command == "settings get global disable_back_home_whitelist":
+            return 0, self._back_home_whitelist, ""
+        if command == "settings get system mitv.short.power.action":
+            return 0, self._short_power_action, ""
         if command == "settings get global private_dns_mode":
             return 0, "opportunistic", ""
         if command == "settings get global private_dns_specifier":
@@ -220,6 +253,113 @@ class ActionsTests(unittest.TestCase):
         debloat_device(adb)  # type: ignore[arg-type]
         self.assertEqual(adb.mutated_commands, [])
         self.assertEqual(cli_main(["--dry-run", "install-adb"]), 0)
+
+    def test_fix_hyperos_standby_applies_settings_and_whitelists_installed_apps(self) -> None:
+        adb = FakeADB(enabled={PROJECTIVY_PACKAGE, "ru.yourok.torrserve"})
+        res = fix_hyperos_standby(adb)  # type: ignore[arg-type]
+        self.assertEqual(res["disable_back_home_whitelist"], "disable")
+        self.assertEqual(res["failed"], [])
+        self.assertIn("settings put global disable_back_home_whitelist disable", adb.mutated_commands)
+        self.assertIn("settings put system mitv.short.power.action 0", adb.mutated_commands)
+        self.assertIn(PROJECTIVY_PACKAGE, res["whitelisted"])
+        self.assertIn("ru.yourok.torrserve", res["whitelisted"])
+        self.assertTrue(any("SYSTEM_ALERT_WINDOW allow" in c and PROJECTIVY_PACKAGE in c for c in adb.mutated_commands))
+        self.assertFalse(any("SYSTEM_ALERT_WINDOW" in c and "ru.yourok.torrserve" in c for c in adb.mutated_commands))
+
+        # Uninstalled package is skipped cleanly
+        adb_only_proj = FakeADB(enabled={PROJECTIVY_PACKAGE})
+        res2 = fix_hyperos_standby(adb_only_proj)  # type: ignore[arg-type]
+        self.assertEqual(res2["whitelisted"], [PROJECTIVY_PACKAGE])
+        self.assertFalse(any("ru.yourok.torrserve" in c for c in adb_only_proj.mutated_commands))
+
+    def test_fix_hyperos_standby_reports_appops_and_setting_failures(self) -> None:
+        adb = FakeADB(
+            enabled={PROJECTIVY_PACKAGE, "ru.yourok.torrserve"},
+            fail_substrings={"RUN_ANY_IN_BACKGROUND", "disable_back_home_whitelist"},
+        )
+        res = fix_hyperos_standby(adb)  # type: ignore[arg-type]
+        self.assertEqual(res["disable_back_home_whitelist"], "failed")
+        self.assertEqual(res["whitelisted"], [])
+        self.assertGreaterEqual(len(res["failed"]), 3)
+
+        # deviceidle failure skips appops for that package and fails CLI with exit code 1
+        adb_idle_fail = FakeADB(
+            enabled={PROJECTIVY_PACKAGE},
+            fail_substrings={"deviceidle whitelist"},
+        )
+        with patch("xiaomi_tv_toolkit.cli._connect_or_exit", return_value=adb_idle_fail):
+            rc = cli_main(["standby-fix", "192.168.0.19", "--no-backup"])
+        self.assertEqual(rc, 1)
+        self.assertFalse(any("appops set" in c for c in adb_idle_fail.mutated_commands))
+
+    def test_fix_hyperos_standby_respects_keep_power_action_and_dry_run(self) -> None:
+        adb = FakeADB(enabled={PROJECTIVY_PACKAGE})
+        res = fix_hyperos_standby(adb, set_screen_off=False)  # type: ignore[arg-type]
+        self.assertEqual(res["short_power_action"], "unchanged")
+        self.assertFalse(any("mitv.short.power.action" in c for c in adb.mutated_commands))
+
+        dry_adb = FakeADB(enabled={PROJECTIVY_PACKAGE}, dry_run=True)
+        fix_hyperos_standby(dry_adb)  # type: ignore[arg-type]
+        self.assertEqual(dry_adb.mutated_commands, [])
+
+    def test_save_backup_and_restore_hyperos_standby_edge_cases(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            adb = FakeADB(
+                enabled={PROJECTIVY_PACKAGE},
+                back_home_whitelist="custom_wl",
+                short_power_action="null",
+            )
+            bpath = save_backup(adb, adb.get_device_info(), Path(tmp))  # type: ignore[arg-type]
+            self.assertIsNotNone(bpath)
+            saved = json.loads(bpath.read_text(encoding="utf-8"))  # type: ignore[union-attr]
+            self.assertEqual(saved["disable_back_home_whitelist"], "custom_wl")
+            self.assertEqual(saved["mitv_short_power_action"], "null")
+
+            # Restore from backup with non-null back_home and "null" power_action
+            adb_r1 = FakeADB(enabled={PROJECTIVY_PACKAGE})
+            restore_device(adb_r1, backup_file=bpath)  # type: ignore[arg-type]
+            self.assertIn("settings put global disable_back_home_whitelist custom_wl", adb_r1.mutated_commands)
+            self.assertIn("settings delete system mitv.short.power.action", adb_r1.mutated_commands)
+            self.assertIn(f"dumpsys deviceidle whitelist -{PROJECTIVY_PACKAGE}", adb_r1.mutated_commands)
+            self.assertIn(f"appops set {PROJECTIVY_PACKAGE} SYSTEM_ALERT_WINDOW default", adb_r1.mutated_commands)
+
+            # Restore from backup with integer 0 power_action (must not be coerced away by falsy check)
+            bfile_zero = Path(tmp) / "zero.json"
+            bfile_zero.write_text(
+                json.dumps({"disabled_packages": [], "disable_back_home_whitelist": "null", "mitv_short_power_action": 0}),
+                encoding="utf-8",
+            )
+            adb_r2 = FakeADB(enabled=set())
+            restore_device(adb_r2, backup_file=bfile_zero)  # type: ignore[arg-type]
+            self.assertIn("settings delete global disable_back_home_whitelist", adb_r2.mutated_commands)
+            self.assertIn("settings put system mitv.short.power.action 0", adb_r2.mutated_commands)
+
+            # Restore without backup deletes both standby settings cleanly
+            adb_r3 = FakeADB(enabled=set())
+            restore_device(adb_r3)  # type: ignore[arg-type]
+            self.assertIn("settings delete global disable_back_home_whitelist", adb_r3.mutated_commands)
+            self.assertIn("settings delete system mitv.short.power.action", adb_r3.mutated_commands)
+
+            # Invalid or missing backup JSON raises ValueError cleanly (CLI exits 1 without traceback)
+            bad_json = Path(tmp) / "array.json"
+            bad_json.write_text("[]", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                restore_device(adb_r3, backup_file=bad_json)  # type: ignore[arg-type]
+            with patch("xiaomi_tv_toolkit.cli._connect_or_exit", return_value=adb_r3):
+                self.assertEqual(cli_main(["restore", "192.168.0.19", "--from-backup", str(Path(tmp) / "missing.json")]), 1)
+
+    def test_setup_skip_standby_fix_flag(self) -> None:
+        adb = FakeADB(enabled={PROJECTIVY_PACKAGE})
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("xiaomi_tv_toolkit.cli._default_work_dir", return_value=Path(tmp)),
+            patch("xiaomi_tv_toolkit.cli._connect_or_exit", return_value=adb),
+            patch("xiaomi_tv_toolkit.cli.fix_hyperos_standby") as mock_sb,
+            patch("xiaomi_tv_toolkit.actions.time.sleep", return_value=None),
+        ):
+            rc = cli_main(["setup", "192.168.0.19", "--apps", "--skip-standby-fix", "--skip-torrserve"])
+        self.assertEqual(rc, 0)
+        mock_sb.assert_not_called()
 
     def test_safe_extract_zip_blocks_zip_slip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

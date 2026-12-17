@@ -14,6 +14,7 @@ from pathlib import Path
 from .adb import ADBClient, DeviceInfo
 from .github_releases import download_apk, resolve_latest_github_apk
 from .profiles import (
+    DISABLE_BACK_HOME_WHITELIST_KEY,
     DNS_PRESETS,
     KATNISS_PACKAGE,
     KATNISS_RECOGNITION_SERVICE,
@@ -24,6 +25,9 @@ from .profiles import (
     PROJECTIVY_PACKAGE,
     PROTECTED_PACKAGES,
     SAFETY_REPLACEMENTS,
+    SHORT_POWER_ACTION_KEY,
+    SHORT_POWER_ACTION_SCREEN_OFF,
+    STANDBY_WHITELIST_PACKAGES,
     STOCK_LAUNCHER_PACKAGE,
     TELEMETRY_BLOAT_PACKAGES,
     TORRSERVE_4K_PRESET,
@@ -89,6 +93,8 @@ def save_backup(adb: ADBClient, info: DeviceInfo, backup_dir: Path) -> Path | No
     safe_ip = info.target.replace(":", "_")
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_path = backup_dir / f"backup_{safe_ip}_{ts}.json"
+    rc_bh, val_bh, _ = adb.shell_result(f"settings get global {DISABLE_BACK_HOME_WHITELIST_KEY}")
+    rc_pa, val_pa, _ = adb.shell_result(f"settings get system {SHORT_POWER_ACTION_KEY}")
     payload = {
         "timestamp_utc": ts,
         "target": info.target,
@@ -103,6 +109,8 @@ def save_backup(adb: ADBClient, info: DeviceInfo, backup_dir: Path) -> Path | No
         "private_dns_specifier": info.private_dns_specifier,
         "anim_scales": list(info.anim_scales),
         "enabled_accessibility_services": adb.shell("settings get secure enabled_accessibility_services"),
+        "disable_back_home_whitelist": val_bh.strip() if rc_bh == 0 else "null",
+        "mitv_short_power_action": val_pa.strip() if rc_pa == 0 else "null",
         "disabled_packages": sorted(adb.list_packages("-d")),
     }
     out_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -186,7 +194,13 @@ def restore_device(adb: ADBClient, backup_file: Path | None = None) -> dict[str,
     """Re-enable toolkit-disabled packages, unpin Projectivy Accessibility/HOME, and reset DNS/animations."""
     backup_data: dict[str, object] | None = None
     if backup_file is not None:
-        backup_data = json.loads(backup_file.read_text(encoding="utf-8"))
+        try:
+            parsed = json.loads(backup_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Could not read backup file {backup_file}: {exc}") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError(f"Invalid backup file {backup_file}: expected a JSON object")
+        backup_data = parsed
 
     disabled_pkgs = adb.list_packages("-d")
     managed = list(dict.fromkeys((STOCK_LAUNCHER_PACKAGE, *LAUNCHER_BLOAT_PACKAGES, *TELEMETRY_BLOAT_PACKAGES)))
@@ -248,6 +262,40 @@ def restore_device(adb: ADBClient, backup_file: Path | None = None) -> dict[str,
     else:
         adb.shell_result(f"settings put global private_dns_mode {dns_mode if dns_mode != 'hostname' else 'opportunistic'}", mutate=True)
         adb.shell_result("settings delete global private_dns_specifier", mutate=True)
+
+    # Restore HyperOS sleep/standby settings and Doze/appops overrides
+    prev_back_home = ""
+    if backup_data is not None and backup_data.get("disable_back_home_whitelist") is not None:
+        prev_back_home = str(backup_data.get("disable_back_home_whitelist")).strip()
+    if prev_back_home and prev_back_home != "null" and re.match(r"^[A-Za-z0-9_.,:-]+$", prev_back_home):
+        adb.shell_result(
+            f"settings put global {DISABLE_BACK_HOME_WHITELIST_KEY} {shlex.quote(prev_back_home)}",
+            mutate=True,
+        )
+    else:
+        adb.shell_result(f"settings delete global {DISABLE_BACK_HOME_WHITELIST_KEY}", mutate=True)
+
+    if backup_data is not None and "mitv_short_power_action" in backup_data:
+        raw_pa = backup_data.get("mitv_short_power_action")
+        prev_power_action = "" if raw_pa is None else str(raw_pa).strip()
+        if prev_power_action in ("-1", "0", "1", "2"):
+            adb.shell_result(
+                f"settings put system {SHORT_POWER_ACTION_KEY} {prev_power_action}",
+                mutate=True,
+            )
+        else:
+            adb.shell_result(f"settings delete system {SHORT_POWER_ACTION_KEY}", mutate=True)
+    else:
+        adb.shell_result(f"settings delete system {SHORT_POWER_ACTION_KEY}", mutate=True)
+
+    for pkg in STANDBY_WHITELIST_PACKAGES:
+        if _PACKAGE_RE.match(pkg) and (pkg in enabled_now or adb.dry_run):
+            q_pkg = shlex.quote(pkg)
+            adb.shell_result(f"dumpsys deviceidle whitelist -{q_pkg}", mutate=True)
+            adb.shell_result(f"appops set {q_pkg} RUN_IN_BACKGROUND default", mutate=True)
+            adb.shell_result(f"appops set {q_pkg} RUN_ANY_IN_BACKGROUND default", mutate=True)
+            if pkg == PROJECTIVY_PACKAGE:
+                adb.shell_result(f"appops set {q_pkg} SYSTEM_ALERT_WINDOW default", mutate=True)
 
     return {
         "re_enabled": re_enabled,
@@ -352,6 +400,75 @@ def pin_projectivy_home(adb: ADBClient, enable_accessibility: bool = True) -> di
         adb.shell_result("settings put secure accessibility_enabled 1", mutate=True)
         result["accessibility"] = merged
     return result
+
+
+def fix_hyperos_standby(
+    adb: ADBClient,
+    set_screen_off: bool = True,
+    whitelist_packages: tuple[str, ...] = STANDBY_WHITELIST_PACKAGES,
+    backup_dir: Path | None = None,
+) -> dict[str, object]:
+    """Prevent HyperOS 3 from resetting custom launchers and killing background apps on short-press sleep."""
+    backup_file: Path | None = None
+    if backup_dir is not None:
+        info = adb.get_device_info()
+        backup_file = save_backup(adb, info, backup_dir)
+
+    failed: list[tuple[str, str]] = []
+
+    rc, out, err = adb.shell_result(
+        f"settings put global {DISABLE_BACK_HOME_WHITELIST_KEY} disable",
+        mutate=True,
+    )
+    if not _shell_ok(rc, out, err):
+        failed.append((DISABLE_BACK_HOME_WHITELIST_KEY, (err or out or f"rc={rc}").strip()))
+
+    power_action_result = "unchanged"
+    if set_screen_off:
+        rc, out, err = adb.shell_result(
+            f"settings put system {SHORT_POWER_ACTION_KEY} {SHORT_POWER_ACTION_SCREEN_OFF}",
+            mutate=True,
+        )
+        if _shell_ok(rc, out, err):
+            power_action_result = f"set to {SHORT_POWER_ACTION_SCREEN_OFF} (screen-off sleep)"
+        else:
+            power_action_result = "failed"
+            failed.append((SHORT_POWER_ACTION_KEY, (err or out or f"rc={rc}").strip()))
+
+    enabled_pkgs = adb.list_packages("-e")
+    whitelisted: list[str] = []
+    for pkg in whitelist_packages:
+        if not _PACKAGE_RE.match(pkg):
+            continue
+        if pkg not in enabled_pkgs and not adb.dry_run:
+            continue
+        q_pkg = shlex.quote(pkg)
+        rc, out, err = adb.shell_result(f"dumpsys deviceidle whitelist +{q_pkg}", mutate=True)
+        if not _shell_ok(rc, out, err):
+            failed.append((f"{pkg} (deviceidle)", (err or out or f"rc={rc}").strip()))
+            continue
+
+        ops = ["RUN_IN_BACKGROUND", "RUN_ANY_IN_BACKGROUND"]
+        if pkg == PROJECTIVY_PACKAGE:
+            ops.append("SYSTEM_ALERT_WINDOW")
+
+        pkg_ok = True
+        for op in ops:
+            rc_op, out_op, err_op = adb.shell_result(f"appops set {q_pkg} {op} allow", mutate=True)
+            if not _shell_ok(rc_op, out_op, err_op):
+                pkg_ok = False
+                failed.append((f"{pkg} ({op})", (err_op or out_op or f"rc={rc_op}").strip()))
+
+        if pkg_ok:
+            whitelisted.append(pkg)
+
+    return {
+        "disable_back_home_whitelist": "disable" if not any(k == DISABLE_BACK_HOME_WHITELIST_KEY for k, _ in failed) else "failed",
+        "short_power_action": power_action_result,
+        "whitelisted": whitelisted,
+        "failed": failed,
+        "backup_file": str(backup_file) if backup_file else None,
+    }
 
 
 def fix_voice_search(adb: ADBClient) -> dict[str, object]:

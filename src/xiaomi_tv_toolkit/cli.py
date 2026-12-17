@@ -9,6 +9,7 @@ from pathlib import Path
 from . import __version__
 from .actions import (
     debloat_device,
+    fix_hyperos_standby,
     fix_voice_search,
     get_voice_status,
     install_official_apps,
@@ -19,7 +20,14 @@ from .actions import (
 )
 from .adb import ADBClient, ADBError, download_platform_tools
 from .discovery import detect_local_subnets, scan_subnet
-from .profiles import DNS_PRESETS, LAUNCHER_BLOAT_PACKAGES, OFFICIAL_GITHUB_APPS, TELEMETRY_BLOAT_PACKAGES
+from .profiles import (
+    DISABLE_BACK_HOME_WHITELIST_KEY,
+    DNS_PRESETS,
+    LAUNCHER_BLOAT_PACKAGES,
+    OFFICIAL_GITHUB_APPS,
+    SHORT_POWER_ACTION_KEY,
+    TELEMETRY_BLOAT_PACKAGES,
+)
 
 
 def _default_work_dir() -> Path:
@@ -75,6 +83,8 @@ def cmd_audit(args: argparse.Namespace) -> int:
     disabled = adb.list_packages("-d")
 
     bloat_enabled = [p for p in (*LAUNCHER_BLOAT_PACKAGES, *TELEMETRY_BLOAT_PACKAGES) if p in enabled]
+    back_home_wl = adb.shell(f"settings get global {DISABLE_BACK_HOME_WHITELIST_KEY}").strip() or "null"
+    short_power = adb.shell(f"settings get system {SHORT_POWER_ACTION_KEY}").strip() or "null"
 
     print(f"=== Xiaomi TV Audit: {info.target} ===")
     print(f"Model / Device : {info.model} ({info.device})")
@@ -82,6 +92,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
     print(f"CPU ABI        : {info.cpu_abi}")
     print(f"Locale / TZ    : {info.locale or '-'} | {info.timezone or '-'}")
     print(f"HOME Launcher  : {info.home_activity}")
+    print(f"HyperOS Sleep  : {DISABLE_BACK_HOME_WHITELIST_KEY}={back_home_wl} | {SHORT_POWER_ACTION_KEY}={short_power}")
     print(f"Private DNS    : {info.private_dns_mode} ({info.private_dns_specifier})")
     print(f"Animations     : {' / '.join(info.anim_scales)}")
     print(f"RAM / Swap     : {info.ram_used_mb}/{info.ram_total_mb} MB used | Swap {info.swap_used_mb} MB")
@@ -129,7 +140,7 @@ def cmd_restore(args: argparse.Namespace) -> int:
         print("Failed to re-enable:")
         for pkg, err in failed:
             print(f"  - {pkg}: {err}")
-    print("Launcher accessibility/HOME, animations, and Private DNS restored.")
+    print("Launcher accessibility/HOME, HyperOS standby settings, animations, and Private DNS restored.")
     return 1 if failed else 0
 
 
@@ -167,6 +178,23 @@ def cmd_torrserve(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def cmd_standby_fix(args: argparse.Namespace) -> int:
+    adb = _connect_or_exit(args)
+    backup_dir = None if args.no_backup else (_default_work_dir() / "backups")
+    res = fix_hyperos_standby(adb, set_screen_off=not args.keep_power_action, backup_dir=backup_dir)
+    if res["backup_file"]:
+        print(f"Backup saved          : {res['backup_file']}")
+    print(f"Back-home sleep guard : {res['disable_back_home_whitelist']}")
+    print(f"Short power action    : {res['short_power_action']}")
+    print(f"Doze whitelisted      : {', '.join(res['whitelisted']) or 'none'}")
+    if res["failed"]:
+        print("Failed items:")
+        for item, err in res["failed"]:
+            print(f"  - {item}: {err}")
+        return 1
+    return 0
+
+
 def cmd_setup(args: argparse.Namespace) -> int:
     adb = _connect_or_exit(args)
     work = _default_work_dir()
@@ -186,17 +214,28 @@ def cmd_setup(args: argparse.Namespace) -> int:
     pin = pin_projectivy_home(adb, enable_accessibility=True)
     print(f"  {pin}")
 
-    print("4) Tuning animations, timezone, and Private DNS...")
+    if not args.skip_standby_fix:
+        print("4) Applying HyperOS 3 standby/sleep launcher fix...")
+        sb = fix_hyperos_standby(adb, set_screen_off=True)
+        print(
+            f"  disable_back_home_whitelist={sb['disable_back_home_whitelist']} | "
+            f"short_power_action={sb['short_power_action']} | "
+            f"whitelisted={len(sb['whitelisted'])}"
+        )
+        for item, err in sb["failed"]:
+            print(f"  [WARN] {item}: {err}")
+
+    print("5) Tuning animations, timezone, and Private DNS...")
     opt = optimize_system(adb, anim_scale=args.anim, timezone_name=args.tz, dns_preset=args.dns)
     for k, v in opt.items():
         print(f"  {k:12}: {v}")
 
-    print("5) Fixing microphone permissions for voice search...")
+    print("6) Fixing microphone permissions for voice search...")
     v_res = fix_voice_search(adb)
     print(f"  RECORD_AUDIO granted to {len(v_res['granted_record_audio'])} apps")
 
     if not args.skip_torrserve:
-        print("6) Tuning TorrServe for 4K streaming...")
+        print("7) Tuning TorrServe for 4K streaming...")
         ok, msg = optimize_torrserve(adb)
         print(f"  [{'OK' if ok else 'SKIP'}] {msg}")
 
@@ -261,6 +300,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_ts.add_argument("host", help="TV IP address")
     p_ts.set_defaults(func=cmd_torrserve)
 
+    p_sb = sub.add_parser(
+        "standby-fix",
+        help="Prevent HyperOS 3 from resetting custom launchers & killing background apps on sleep",
+    )
+    p_sb.add_argument("host", help="TV IP address")
+    p_sb.add_argument(
+        "--keep-power-action",
+        action="store_true",
+        help="Do not change mitv.short.power.action (only set disable_back_home_whitelist + Doze whitelist)",
+    )
+    p_sb.add_argument("--no-backup", action="store_true", help="Skip JSON state backup before changes")
+    p_sb.set_defaults(func=cmd_standby_fix)
+
     p_setup = sub.add_parser("setup", help="All-in-one safe setup: install apps, debloat, pin launcher, tune DNS/voice")
     p_setup.add_argument("host", help="TV IP address")
     p_setup.add_argument(
@@ -277,6 +329,7 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"Private DNS preset ({', '.join(DNS_PRESETS.keys())}) or custom DoT hostname",
     )
     p_setup.add_argument("--anim", type=float, default=0.5, help="Animation scale (default 0.5)")
+    p_setup.add_argument("--skip-standby-fix", action="store_true", help="Skip HyperOS 3 standby/sleep launcher fix")
     p_setup.add_argument("--skip-torrserve", action="store_true", help="Skip TorrServe 4K cache tuning")
     p_setup.set_defaults(func=cmd_setup)
 
