@@ -26,6 +26,7 @@ from .profiles import (
     LAUNCHER_BLOAT_PACKAGES,
     OFFICIAL_GITHUB_APPS,
     SHORT_POWER_ACTION_KEY,
+    STR_KILL_WHITELIST_KEY,
     TELEMETRY_BLOAT_PACKAGES,
 )
 
@@ -85,6 +86,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
     bloat_enabled = [p for p in (*LAUNCHER_BLOAT_PACKAGES, *TELEMETRY_BLOAT_PACKAGES) if p in enabled]
     back_home_wl = adb.shell(f"settings get global {DISABLE_BACK_HOME_WHITELIST_KEY}").strip() or "null"
     short_power = adb.shell(f"settings get system {SHORT_POWER_ACTION_KEY}").strip() or "null"
+    str_kill_wl = adb.shell(f"settings get system {STR_KILL_WHITELIST_KEY}").strip() or "null"
 
     print(f"=== Xiaomi TV Audit: {info.target} ===")
     print(f"Model / Device : {info.model} ({info.device})")
@@ -93,6 +95,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
     print(f"Locale / TZ    : {info.locale or '-'} | {info.timezone or '-'}")
     print(f"HOME Launcher  : {info.home_activity}")
     print(f"HyperOS Sleep  : {DISABLE_BACK_HOME_WHITELIST_KEY}={back_home_wl} | {SHORT_POWER_ACTION_KEY}={short_power}")
+    print(f"STR Whitelist  : {str_kill_wl}")
     print(f"Private DNS    : {info.private_dns_mode} ({info.private_dns_specifier})")
     print(f"Animations     : {' / '.join(info.anim_scales)}")
     print(f"RAM / Swap     : {info.ram_used_mb}/{info.ram_total_mb} MB used | Swap {info.swap_used_mb} MB")
@@ -186,7 +189,10 @@ def cmd_standby_fix(args: argparse.Namespace) -> int:
         print(f"Backup saved          : {res['backup_file']}")
     print(f"Back-home sleep guard : {res['disable_back_home_whitelist']}")
     print(f"Short power action    : {res['short_power_action']}")
+    print(f"STR kill whitelist    : {', '.join(res['str_kill_whitelist']) or 'failed'}")
     print(f"Doze whitelisted      : {', '.join(res['whitelisted']) or 'none'}")
+    if res["str_kill_whitelist"] and not adb.dry_run:
+        print("Note: Reboot the TV once so HyperOS loads str_killbackgroud_pkg_white_list for full Power Off (STR).")
     if res["failed"]:
         print("Failed items:")
         for item, err in res["failed"]:
@@ -220,7 +226,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
         print(
             f"  disable_back_home_whitelist={sb['disable_back_home_whitelist']} | "
             f"short_power_action={sb['short_power_action']} | "
-            f"whitelisted={len(sb['whitelisted'])}"
+            f"str_whitelist={len(sb['str_kill_whitelist'])} | "
+            f"doze_whitelisted={len(sb['whitelisted'])}"
         )
         for item, err in sb["failed"]:
             print(f"  [WARN] {item}: {err}")

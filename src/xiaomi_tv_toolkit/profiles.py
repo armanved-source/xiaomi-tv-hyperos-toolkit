@@ -70,19 +70,30 @@ PROJECTIVY_PACKAGE = "com.spocky.projengmenu"
 PROJECTIVY_HOME_ACTIVITY = "com.spocky.projengmenu/.ui.home.MainActivity"
 PROJECTIVY_ACCESSIBILITY = "com.spocky.projengmenu/.services.ProjectivyAccessibilityService"
 
-# Built-in HyperOS 3 sleep/standby settings discovered in MitvPowerManagerService / MiTVSettings.
+# Built-in HyperOS 3 sleep/standby settings discovered in MitvPowerManagerService / MitvActivityManagerService:
 # - `disable_back_home_whitelist = disable` turns off `gotoSleepStayAliveProcess`, preventing
 #   HyperOS 3 from forcing `com.mitv.tvhome` to foreground and running `killAllThirdApp` on sleep.
 # - `mitv.short.power.action = 0` (`SHORT_POWER_ACTION_SCREEN_OFF`) keeps short-press power in
 #   instant screen-off sleep instead of deep STR shutdown (`1` = standby/STR, `2` = shutdown).
+# - `str_killbackgroud_pkg_white_list` (Xiaomi's exact spelling without 'n' in MitvActivityManagerService.systemReady)
+#   whitelists packages from `killAllThirdAppForStr` during full Power Off / STR (loaded on reboot).
 DISABLE_BACK_HOME_WHITELIST_KEY = "disable_back_home_whitelist"
 SHORT_POWER_ACTION_KEY = "mitv.short.power.action"
 SHORT_POWER_ACTION_SCREEN_OFF = "0"
+STR_KILL_WHITELIST_KEY = "str_killbackgroud_pkg_white_list"
+STR_KILL_DEFAULT_SYSTEM_APPS: tuple[str, ...] = ("com.xiaomi.mitv.light",)
 
 # Open-source apps whitelisted from Doze/background kills so launcher and local servers survive sleep.
 STANDBY_WHITELIST_PACKAGES: tuple[str, ...] = (
     PROJECTIVY_PACKAGE,
     "ru.yourok.torrserve",
+)
+
+# Open-source apps added to HyperOS 3 STR whitelist when installed.
+STR_KILL_WHITELIST_PACKAGES: tuple[str, ...] = (
+    PROJECTIVY_PACKAGE,
+    "ru.yourok.torrserve",
+    "org.liskovsoft.leankeykeyboard.pro",
 )
 
 KATNISS_PACKAGE = "com.google.android.katniss"

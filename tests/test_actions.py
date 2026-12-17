@@ -43,6 +43,7 @@ class FakeADB:
         fail_substrings: set[str] | None = None,
         back_home_whitelist: str = "null",
         short_power_action: str = "2",
+        str_kill_whitelist: str = "null",
     ) -> None:
         self.target = "192.168.0.19:5555"
         self.dry_run = dry_run
@@ -54,6 +55,7 @@ class FakeADB:
         self._fail_substrings = set(fail_substrings or set())
         self._back_home_whitelist = back_home_whitelist
         self._short_power_action = short_power_action
+        self._str_kill_whitelist = str_kill_whitelist
         self.mutated_commands: list[str] = []
 
     def get_device_info(self) -> DeviceInfo:
@@ -113,6 +115,8 @@ class FakeADB:
             return 0, self._back_home_whitelist, ""
         if command == "settings get system mitv.short.power.action":
             return 0, self._short_power_action, ""
+        if command == "settings get system str_killbackgroud_pkg_white_list":
+            return 0, self._str_kill_whitelist, ""
         if command == "settings get global private_dns_mode":
             return 0, "opportunistic", ""
         if command == "settings get global private_dns_specifier":
@@ -255,32 +259,45 @@ class ActionsTests(unittest.TestCase):
         self.assertEqual(cli_main(["--dry-run", "install-adb"]), 0)
 
     def test_fix_hyperos_standby_applies_settings_and_whitelists_installed_apps(self) -> None:
-        adb = FakeADB(enabled={PROJECTIVY_PACKAGE, "ru.yourok.torrserve"})
+        adb = FakeADB(
+            enabled={PROJECTIVY_PACKAGE, "ru.yourok.torrserve"},
+            str_kill_whitelist="com.example.existing",
+        )
         res = fix_hyperos_standby(adb)  # type: ignore[arg-type]
         self.assertEqual(res["disable_back_home_whitelist"], "disable")
         self.assertEqual(res["failed"], [])
         self.assertIn("settings put global disable_back_home_whitelist disable", adb.mutated_commands)
         self.assertIn("settings put system mitv.short.power.action 0", adb.mutated_commands)
+        self.assertEqual(
+            res["str_kill_whitelist"],
+            ["com.example.existing", PROJECTIVY_PACKAGE, "ru.yourok.torrserve", "com.xiaomi.mitv.light"],
+        )
+        self.assertIn(
+            f"settings put system str_killbackgroud_pkg_white_list com.example.existing,{PROJECTIVY_PACKAGE},ru.yourok.torrserve,com.xiaomi.mitv.light",
+            adb.mutated_commands,
+        )
         self.assertIn(PROJECTIVY_PACKAGE, res["whitelisted"])
         self.assertIn("ru.yourok.torrserve", res["whitelisted"])
         self.assertTrue(any("SYSTEM_ALERT_WINDOW allow" in c and PROJECTIVY_PACKAGE in c for c in adb.mutated_commands))
         self.assertFalse(any("SYSTEM_ALERT_WINDOW" in c and "ru.yourok.torrserve" in c for c in adb.mutated_commands))
 
-        # Uninstalled package is skipped cleanly
+        # Uninstalled package is skipped cleanly (both Doze and STR whitelist)
         adb_only_proj = FakeADB(enabled={PROJECTIVY_PACKAGE})
         res2 = fix_hyperos_standby(adb_only_proj)  # type: ignore[arg-type]
         self.assertEqual(res2["whitelisted"], [PROJECTIVY_PACKAGE])
+        self.assertEqual(res2["str_kill_whitelist"], [PROJECTIVY_PACKAGE, "com.xiaomi.mitv.light"])
         self.assertFalse(any("ru.yourok.torrserve" in c for c in adb_only_proj.mutated_commands))
 
     def test_fix_hyperos_standby_reports_appops_and_setting_failures(self) -> None:
         adb = FakeADB(
             enabled={PROJECTIVY_PACKAGE, "ru.yourok.torrserve"},
-            fail_substrings={"RUN_ANY_IN_BACKGROUND", "disable_back_home_whitelist"},
+            fail_substrings={"RUN_ANY_IN_BACKGROUND", "disable_back_home_whitelist", "str_killbackgroud_pkg_white_list"},
         )
         res = fix_hyperos_standby(adb)  # type: ignore[arg-type]
         self.assertEqual(res["disable_back_home_whitelist"], "failed")
+        self.assertEqual(res["str_kill_whitelist"], [])
         self.assertEqual(res["whitelisted"], [])
-        self.assertGreaterEqual(len(res["failed"]), 3)
+        self.assertGreaterEqual(len(res["failed"]), 4)
 
         # deviceidle failure skips appops for that package and fails CLI with exit code 1
         adb_idle_fail = FakeADB(
@@ -308,37 +325,52 @@ class ActionsTests(unittest.TestCase):
                 enabled={PROJECTIVY_PACKAGE},
                 back_home_whitelist="custom_wl",
                 short_power_action="null",
+                str_kill_whitelist="com.example.a,com.xiaomi.mitv.light",
             )
             bpath = save_backup(adb, adb.get_device_info(), Path(tmp))  # type: ignore[arg-type]
             self.assertIsNotNone(bpath)
             saved = json.loads(bpath.read_text(encoding="utf-8"))  # type: ignore[union-attr]
             self.assertEqual(saved["disable_back_home_whitelist"], "custom_wl")
             self.assertEqual(saved["mitv_short_power_action"], "null")
+            self.assertEqual(saved["str_killbackgroud_pkg_white_list"], "com.example.a,com.xiaomi.mitv.light")
 
-            # Restore from backup with non-null back_home and "null" power_action
+            # Restore from backup with non-null back_home, valid STR whitelist, and "null" power_action
             adb_r1 = FakeADB(enabled={PROJECTIVY_PACKAGE})
             restore_device(adb_r1, backup_file=bpath)  # type: ignore[arg-type]
             self.assertIn("settings put global disable_back_home_whitelist custom_wl", adb_r1.mutated_commands)
             self.assertIn("settings delete system mitv.short.power.action", adb_r1.mutated_commands)
+            self.assertIn(
+                "settings put system str_killbackgroud_pkg_white_list com.example.a,com.xiaomi.mitv.light",
+                adb_r1.mutated_commands,
+            )
             self.assertIn(f"dumpsys deviceidle whitelist -{PROJECTIVY_PACKAGE}", adb_r1.mutated_commands)
             self.assertIn(f"appops set {PROJECTIVY_PACKAGE} SYSTEM_ALERT_WINDOW default", adb_r1.mutated_commands)
 
-            # Restore from backup with integer 0 power_action (must not be coerced away by falsy check)
+            # Restore from backup with integer 0 power_action and invalid STR whitelist (falls back to delete)
             bfile_zero = Path(tmp) / "zero.json"
             bfile_zero.write_text(
-                json.dumps({"disabled_packages": [], "disable_back_home_whitelist": "null", "mitv_short_power_action": 0}),
+                json.dumps(
+                    {
+                        "disabled_packages": [],
+                        "disable_back_home_whitelist": "null",
+                        "mitv_short_power_action": 0,
+                        "str_killbackgroud_pkg_white_list": "bad;reboot",
+                    }
+                ),
                 encoding="utf-8",
             )
             adb_r2 = FakeADB(enabled=set())
             restore_device(adb_r2, backup_file=bfile_zero)  # type: ignore[arg-type]
             self.assertIn("settings delete global disable_back_home_whitelist", adb_r2.mutated_commands)
             self.assertIn("settings put system mitv.short.power.action 0", adb_r2.mutated_commands)
+            self.assertIn("settings delete system str_killbackgroud_pkg_white_list", adb_r2.mutated_commands)
 
-            # Restore without backup deletes both standby settings cleanly
+            # Restore without backup deletes all three standby settings cleanly
             adb_r3 = FakeADB(enabled=set())
             restore_device(adb_r3)  # type: ignore[arg-type]
             self.assertIn("settings delete global disable_back_home_whitelist", adb_r3.mutated_commands)
             self.assertIn("settings delete system mitv.short.power.action", adb_r3.mutated_commands)
+            self.assertIn("settings delete system str_killbackgroud_pkg_white_list", adb_r3.mutated_commands)
 
             # Invalid or missing backup JSON raises ValueError cleanly (CLI exits 1 without traceback)
             bad_json = Path(tmp) / "array.json"

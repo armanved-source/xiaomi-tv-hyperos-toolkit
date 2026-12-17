@@ -36,11 +36,12 @@
   - **Защита от удаления без замены**: не отключит `com.mitv.tvhome` (даже с явным `--disable-stock-launcher`) и клавиатуру, пока на ТВ не установлен альтернативный лаунчер/клавиатура.
   - **Защищённые службы**: никогда не трогает голосовой пульт (`com.xiaomi.voicecontrol`), AirPlay/DLNA (`mi_connect_service`, `smartshare`) и настройки.
   - Делает JSON-бэкап состояния перед изменениями и откатывает всё одной командой `restore`.
-- **Фикс сна HyperOS 3 (`standby-fix`)** — убирает сброс стороннего лаунчера и выгрузку фоновых сервисов при обычном коротком выключении с пульта без рута и без отключения `com.mitv.tvhome`:
+- **Фикс сна и Power Off в HyperOS 3 (`standby-fix`)** — убирает сброс стороннего лаунчера и выгрузку фоновых сервисов при коротком выключении, полном **Power Off (STR)** и перезагрузке — без рута и без отключения `com.mitv.tvhome`:
   - Включает встроенный системный рубильник `settings put global disable_back_home_whitelist disable` (отключает принудительный `gotoHomeLauncher` + `killAllThirdApp` в `gotoSleepStayAliveProcess`).
   - Переводит короткое нажатие кнопки питания в штатный режим выключения экрана `settings put system mitv.short.power.action 0` (`SCREEN_OFF` вместо глубокого STR/выключения `1`/`2`).
+  - Заполняет штатный белый список для глубокого сна `settings put system str_killbackgroud_pkg_white_list` (именно с опечаткой `backgroud`, как в `MitvActivityManagerService.systemReady()`) установленными open-source приложениями (`Projectivy`, `TorrServe`, `LeanKey`) + `com.xiaomi.mitv.light`, чтобы они переживали даже полное **Выключение / Power Off (STR)**.
   - Добавляет установленные open-source приложения (`Projectivy`, `TorrServe`) в исключения Doze (`deviceidle`) и фоновой работы (`appops`: `RUN_IN_BACKGROUND`, `RUN_ANY_IN_BACKGROUND`, а для Projectivy — также `SYSTEM_ALERT_WINDOW`).
-  - *Важно*: долгое нажатие **«Выключение / Power Off»** или выдёргивание из розетки на HyperOS 3 всё равно запускает глубокий `killAllThirdAppForStr` и сбрасывает ADB — для ежедневного использования выключайте ТВ обычным коротким нажатием кнопки питания.
+  - *Важно*: после применения один раз перезагрузите ТВ, чтобы система подгрузила `str_killbackgroud_pkg_white_list` в память. На `OS3.0.101.0+` полная перезагрузка штатно выключает сам ADB (`adb_enabled=0`) ради безопасности, но защита лаунчера продолжает работать.
 - **Установка официальных open-source приложений (`install`)** — качает свежие APK напрямую с официальных GitHub Releases (`Projectivy Launcher`, `SmartTube`, `Lampa`, `TorrServe`, `LeanKey Keyboard`), сам выбирает `arm64-v8a` или `armeabi-v7a` и проверяет целостность файла.
 - **Быстрый Private DNS с автооткатом** — настраивает DoT (`yandex`, `adguard`, `google`, `cloudflare` или свой сервер) и автоматически откатывается, если ТВ не смог его свалидировать.
 - **Починка микрофона для голосового поиска (`voice`)** — выдаёт `RECORD_AUDIO` голосовому модулю и ТВ-приложениям.

@@ -29,6 +29,9 @@ from .profiles import (
     SHORT_POWER_ACTION_SCREEN_OFF,
     STANDBY_WHITELIST_PACKAGES,
     STOCK_LAUNCHER_PACKAGE,
+    STR_KILL_DEFAULT_SYSTEM_APPS,
+    STR_KILL_WHITELIST_KEY,
+    STR_KILL_WHITELIST_PACKAGES,
     TELEMETRY_BLOAT_PACKAGES,
     TORRSERVE_4K_PRESET,
     VOICE_PERMISSION_TARGETS,
@@ -95,6 +98,7 @@ def save_backup(adb: ADBClient, info: DeviceInfo, backup_dir: Path) -> Path | No
     out_path = backup_dir / f"backup_{safe_ip}_{ts}.json"
     rc_bh, val_bh, _ = adb.shell_result(f"settings get global {DISABLE_BACK_HOME_WHITELIST_KEY}")
     rc_pa, val_pa, _ = adb.shell_result(f"settings get system {SHORT_POWER_ACTION_KEY}")
+    rc_sw, val_sw, _ = adb.shell_result(f"settings get system {STR_KILL_WHITELIST_KEY}")
     payload = {
         "timestamp_utc": ts,
         "target": info.target,
@@ -111,6 +115,7 @@ def save_backup(adb: ADBClient, info: DeviceInfo, backup_dir: Path) -> Path | No
         "enabled_accessibility_services": adb.shell("settings get secure enabled_accessibility_services"),
         "disable_back_home_whitelist": val_bh.strip() if rc_bh == 0 else "null",
         "mitv_short_power_action": val_pa.strip() if rc_pa == 0 else "null",
+        "str_killbackgroud_pkg_white_list": val_sw.strip() if rc_sw == 0 else "null",
         "disabled_packages": sorted(adb.list_packages("-d")),
     }
     out_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -288,6 +293,23 @@ def restore_device(adb: ADBClient, backup_file: Path | None = None) -> dict[str,
     else:
         adb.shell_result(f"settings delete system {SHORT_POWER_ACTION_KEY}", mutate=True)
 
+    prev_str_wl = ""
+    if backup_data is not None and backup_data.get(STR_KILL_WHITELIST_KEY) is not None:
+        prev_str_wl = str(backup_data.get(STR_KILL_WHITELIST_KEY)).strip()
+    prev_str_pkgs = [p.strip() for p in prev_str_wl.split(",") if p.strip()]
+    if (
+        prev_str_wl
+        and prev_str_wl != "null"
+        and prev_str_pkgs
+        and all(_PACKAGE_RE.match(p) for p in prev_str_pkgs)
+    ):
+        adb.shell_result(
+            f"settings put system {STR_KILL_WHITELIST_KEY} {shlex.quote(','.join(prev_str_pkgs))}",
+            mutate=True,
+        )
+    else:
+        adb.shell_result(f"settings delete system {STR_KILL_WHITELIST_KEY}", mutate=True)
+
     for pkg in STANDBY_WHITELIST_PACKAGES:
         if _PACKAGE_RE.match(pkg) and (pkg in enabled_now or adb.dry_run):
             q_pkg = shlex.quote(pkg)
@@ -406,9 +428,10 @@ def fix_hyperos_standby(
     adb: ADBClient,
     set_screen_off: bool = True,
     whitelist_packages: tuple[str, ...] = STANDBY_WHITELIST_PACKAGES,
+    str_whitelist_packages: tuple[str, ...] = STR_KILL_WHITELIST_PACKAGES,
     backup_dir: Path | None = None,
 ) -> dict[str, object]:
-    """Prevent HyperOS 3 from resetting custom launchers and killing background apps on short-press sleep."""
+    """Prevent HyperOS 3 from resetting custom launchers and killing background apps on sleep/STR."""
     backup_file: Path | None = None
     if backup_dir is not None:
         info = adb.get_device_info()
@@ -436,6 +459,33 @@ def fix_hyperos_standby(
             failed.append((SHORT_POWER_ACTION_KEY, (err or out or f"rc={rc}").strip()))
 
     enabled_pkgs = adb.list_packages("-e")
+
+    # Merge existing STR kill whitelist with installed target packages + Xiaomi default entry
+    rc_sw, cur_sw, _ = adb.shell_result(f"settings get system {STR_KILL_WHITELIST_KEY}")
+    str_wl_entries: list[str] = []
+    if rc_sw == 0:
+        for raw_pkg in cur_sw.strip().split(","):
+            tok = raw_pkg.strip()
+            if tok and tok != "null" and _PACKAGE_RE.match(tok) and tok not in str_wl_entries:
+                str_wl_entries.append(tok)
+    for pkg in str_whitelist_packages:
+        if _PACKAGE_RE.match(pkg) and (pkg in enabled_pkgs or adb.dry_run) and pkg not in str_wl_entries:
+            str_wl_entries.append(pkg)
+    for sys_pkg in STR_KILL_DEFAULT_SYSTEM_APPS:
+        if _PACKAGE_RE.match(sys_pkg) and sys_pkg not in str_wl_entries:
+            str_wl_entries.append(sys_pkg)
+
+    str_wl_value = ",".join(str_wl_entries)
+    rc_sw_put, out_sw_put, err_sw_put = adb.shell_result(
+        f"settings put system {STR_KILL_WHITELIST_KEY} {shlex.quote(str_wl_value)}",
+        mutate=True,
+    )
+    if not _shell_ok(rc_sw_put, out_sw_put, err_sw_put):
+        failed.append((STR_KILL_WHITELIST_KEY, (err_sw_put or out_sw_put or f"rc={rc_sw_put}").strip()))
+        str_wl_result: list[str] = []
+    else:
+        str_wl_result = str_wl_entries
+
     whitelisted: list[str] = []
     for pkg in whitelist_packages:
         if not _PACKAGE_RE.match(pkg):
@@ -465,6 +515,7 @@ def fix_hyperos_standby(
     return {
         "disable_back_home_whitelist": "disable" if not any(k == DISABLE_BACK_HOME_WHITELIST_KEY for k, _ in failed) else "failed",
         "short_power_action": power_action_result,
+        "str_kill_whitelist": str_wl_result,
         "whitelisted": whitelisted,
         "failed": failed,
         "backup_file": str(backup_file) if backup_file else None,
