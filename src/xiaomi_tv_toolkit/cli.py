@@ -101,6 +101,7 @@ def cmd_debloat(args: argparse.Namespace) -> int:
         adb,
         include_launcher=not args.telemetry_only,
         include_telemetry=True,
+        disable_stock_launcher=args.disable_stock_launcher,
         backup_dir=backup_dir,
     )
     if res.backup_file:
@@ -233,7 +234,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_deb = sub.add_parser("debloat", help="Safely disable Chinese bloatware and telemetry (reversible)")
     p_deb.add_argument("host", help="TV IP address")
-    p_deb.add_argument("--telemetry-only", action="store_true", help="Keep stock launcher, disable telemetry only")
+    p_deb.add_argument("--telemetry-only", action="store_true", help="Disable background telemetry only")
+    p_deb.add_argument(
+        "--disable-stock-launcher",
+        action="store_true",
+        help="Also disable com.mitv.tvhome (NOT recommended on HyperOS 3 OS3.0.101.0+; may boot to FallbackHome)",
+    )
     p_deb.add_argument("--no-backup", action="store_true", help="Skip JSON state backup before changes")
     p_deb.set_defaults(func=cmd_debloat)
 

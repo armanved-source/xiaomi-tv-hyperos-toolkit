@@ -24,6 +24,7 @@ from .profiles import (
     PROJECTIVY_PACKAGE,
     PROTECTED_PACKAGES,
     SAFETY_REPLACEMENTS,
+    STOCK_LAUNCHER_PACKAGE,
     TELEMETRY_BLOAT_PACKAGES,
     TORRSERVE_4K_PRESET,
     VOICE_PERMISSION_TARGETS,
@@ -124,6 +125,7 @@ def debloat_device(
     adb: ADBClient,
     include_launcher: bool = True,
     include_telemetry: bool = True,
+    disable_stock_launcher: bool = False,
     backup_dir: Path | None = None,
 ) -> DebloatResult:
     """Safely disable Chinese bloatware via `pm disable-user --user 0` with replacement guards."""
@@ -131,6 +133,8 @@ def debloat_device(
     target_list: list[str] = []
     if include_launcher:
         target_list.extend(LAUNCHER_BLOAT_PACKAGES)
+    if disable_stock_launcher:
+        target_list.append(STOCK_LAUNCHER_PACKAGE)
     if include_telemetry:
         target_list.extend(TELEMETRY_BLOAT_PACKAGES)
 
@@ -185,7 +189,7 @@ def restore_device(adb: ADBClient, backup_file: Path | None = None) -> dict[str,
         backup_data = json.loads(backup_file.read_text(encoding="utf-8"))
 
     disabled_pkgs = adb.list_packages("-d")
-    managed = list(dict.fromkeys((*LAUNCHER_BLOAT_PACKAGES, *TELEMETRY_BLOAT_PACKAGES)))
+    managed = list(dict.fromkeys((STOCK_LAUNCHER_PACKAGE, *LAUNCHER_BLOAT_PACKAGES, *TELEMETRY_BLOAT_PACKAGES)))
 
     # If a backup snapshot is given, avoid re-enabling packages that were already disabled before toolkit ran
     prior_disabled: set[str] = set()

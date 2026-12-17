@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-# Core Chinese stock launcher, OTA updater, and storefront packages.
+STOCK_LAUNCHER_PACKAGE = "com.mitv.tvhome"
+
+# Core Chinese OTA updater, storefront, and regional bloat packages.
 # Tested on Xiaomi TV S Pro 98 (finch) and Xiaomi TV S Pro 75 (freeguy), HyperOS 3 / Android 14.
-# All operations use `pm disable-user --user 0` and are 100% reversible via `restore`.
+# Note: `com.mitv.tvhome` is intentionally NOT disabled by default because HyperOS 3
+# (e.g. OS3.0.101.0 on freeguy) can boot into a black FallbackHome screen after reboot if
+# `com.mitv.tvhome` is disabled. Use Projectivy Accessibility + "Override current launcher" instead.
 LAUNCHER_BLOAT_PACKAGES: tuple[str, ...] = (
     "com.xiaomi.setupwizard",
-    "com.mitv.tvhome",
     "com.duokan.videodaily",
     "com.sohu.inputmethod.sogou.tv",
     "com.xiaomi.mitv.upgrade",

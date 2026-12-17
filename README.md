@@ -34,7 +34,8 @@ This toolkit automates all of the above cleanly over LAN — with **safety guard
 - **LAN TV Discovery (`scan`)** — finds Xiaomi TVs via HyperDLNA UPnP (`49152`) and ADB (`5555`), showing model, friendly name, Android build, and ADB status.
 - **Read-only Audit (`audit`)** — inspects model, HyperOS build, CPU ABI (`arm64-v8a` / `armeabi-v7a`), HOME launcher, timezone, Private DNS, RAM/Swap, active bloatware, and voice mic grants.
 - **Safe Reversible Debloat (`debloat` / `restore`)** — uses `pm disable-user --user 0` (never deletes system partitions):
-  - **Safety guard**: refuses to disable `com.mitv.tvhome` or stock IME unless a replacement launcher/keyboard is already installed.
+  - **HyperOS 3 black-screen protection**: keeps `com.mitv.tvhome` enabled by default (disabling it on newer HyperOS 3 builds like `OS3.0.101.0` can boot into a black `FallbackHome` screen after reboot). Instead, Projectivy intercepts `HOME` cleanly via `ProjectivyAccessibilityService` + *Override current launcher*.
+  - **Safety guard**: refuses to disable `com.mitv.tvhome` (when `--disable-stock-launcher` is explicitly passed) or stock IME unless a replacement launcher/keyboard is already installed.
   - **Protected list**: never touches voice remote (`com.xiaomi.voicecontrol`), AirPlay/DLNA (`mi_connect_service`, `smartshare`), or system settings.
   - Saves a JSON state snapshot before making changes.
 - **ABI-Aware Official App Installer (`install`)** — fetches latest official open-source APKs directly from upstream GitHub Releases (`Projectivy Launcher`, `SmartTube`, `Lampa`, `TorrServe`, `LeanKey Keyboard`), automatically matching `arm64-v8a` vs `armeabi-v7a` and verifying ZIP/`AndroidManifest.xml` integrity.

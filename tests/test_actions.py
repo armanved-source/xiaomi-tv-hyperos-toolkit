@@ -107,13 +107,19 @@ class ActionsTests(unittest.TestCase):
                 *PROTECTED_PACKAGES,
             }
         )
-        res = debloat_device(adb)  # type: ignore[arg-type]
+        res = debloat_device(adb, disable_stock_launcher=True)  # type: ignore[arg-type]
         guarded = {pkg for pkg, _ in res.skipped_safety_guard}
         self.assertIn("com.mitv.tvhome", guarded)
         self.assertIn("com.sohu.inputmethod.sogou.tv", guarded)
         self.assertIn("com.xiaomi.mitv.tvpush.tvpushservice", res.disabled)
         for prot in PROTECTED_PACKAGES:
             self.assertNotIn(prot, res.disabled)
+
+    def test_debloat_keeps_stock_launcher_enabled_by_default(self) -> None:
+        adb = FakeADB(enabled={PROJECTIVY_PACKAGE, "com.mitv.tvhome", "com.xiaomi.mitv.upgrade"})
+        res = debloat_device(adb)  # type: ignore[arg-type]
+        self.assertNotIn("com.mitv.tvhome", res.disabled)
+        self.assertIn("com.xiaomi.mitv.upgrade", res.disabled)
 
     def test_debloat_enables_leankey_ime_and_restore_undoes_launcher_and_accessibility(self) -> None:
         adb = FakeADB(
@@ -125,7 +131,7 @@ class ActionsTests(unittest.TestCase):
                 "com.xiaomi.mitv.upgrade",
             }
         )
-        res = debloat_device(adb)  # type: ignore[arg-type]
+        res = debloat_device(adb, disable_stock_launcher=True)  # type: ignore[arg-type]
         self.assertEqual(res.skipped_safety_guard, [])
         self.assertIn("com.mitv.tvhome", res.disabled)
         self.assertTrue(any(c.startswith("ime enable ") for c in adb.mutated_commands))
