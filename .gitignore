@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
+.cache/
+*.apk
+*.bak
+backups/
+platform-tools/
+.DS_Store
+Thumbs.db

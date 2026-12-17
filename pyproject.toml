@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "xiaomi-tv-hyperos-toolkit"
+version = "0.1.0"
+description = "Safe, reversible ADB toolkit to discover, debloat, localize, and optimize Xiaomi TVs running HyperOS / Android TV over LAN."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [{ name = "Arman" }]
+keywords = ["xiaomi", "hyperos", "android-tv", "adb", "debloat", "smart-tv", "projectivy", "torrserve"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Utilities",
+]
+
+[project.urls]
+Homepage = "https://github.com/armanved-source/xiaomi-tv-hyperos-toolkit"
+Repository = "https://github.com/armanved-source/xiaomi-tv-hyperos-toolkit"
+Issues = "https://github.com/armanved-source/xiaomi-tv-hyperos-toolkit/issues"
+
+[project.scripts]
+xiaomi-tv-toolkit = "xiaomi_tv_toolkit.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
